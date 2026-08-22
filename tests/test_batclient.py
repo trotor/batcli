@@ -58,84 +58,84 @@ class HandleTelnetTest(unittest.TestCase):
         self.c = make_client()
 
     def test_plain_text_passthrough(self):
-        text, prompt = self.c.handle_telnet("", b"hello")
+        text, prompt = self.c.handle_telnet(b"hello")
         self.assertEqual(text, "hello")
         self.assertFalse(prompt)
 
     def test_ga_marks_prompt(self):
-        text, prompt = self.c.handle_telnet("", bytes([batclient.IAC, batclient.GA]))
+        text, prompt = self.c.handle_telnet(bytes([batclient.IAC, batclient.GA]))
         self.assertEqual(text, "")
         self.assertTrue(prompt)
 
     def test_eor_marks_prompt(self):
-        text, prompt = self.c.handle_telnet("", bytes([batclient.IAC, batclient.EOR]))
+        text, prompt = self.c.handle_telnet(bytes([batclient.IAC, batclient.EOR]))
         self.assertEqual(text, "")
         self.assertTrue(prompt)
 
     def test_text_then_ga(self):
         data = b"abc" + bytes([batclient.IAC, batclient.GA])
-        text, prompt = self.c.handle_telnet("", data)
+        text, prompt = self.c.handle_telnet(data)
         self.assertEqual(text, "abc")
         self.assertTrue(prompt)
 
     def test_escaped_iac(self):
         # IAC IAC -> yksi 0xFF tavu (ei komento)
-        text, prompt = self.c.handle_telnet("", bytes([batclient.IAC, batclient.IAC]))
+        text, prompt = self.c.handle_telnet(bytes([batclient.IAC, batclient.IAC]))
         self.assertEqual(text, "\xff")
         self.assertFalse(prompt)
 
     def test_do_eor_without_writer(self):
         # Ei kaadu vaikka writer puuttuu; komento kuluu eikä jää tekstiin
         data = bytes([batclient.IAC, batclient.DO, batclient.TELOPT_EOR])
-        text, prompt = self.c.handle_telnet("", data)
+        text, prompt = self.c.handle_telnet(data)
         self.assertEqual(text, "")
         self.assertFalse(prompt)
 
     def test_will_echo_sets_echo_off(self):
         data = bytes([batclient.IAC, batclient.WILL, batclient.TELOPT_ECHO])
-        self.c.handle_telnet("", data)
+        self.c.handle_telnet(data)
         self.assertTrue(self.c.echo_off)
 
     def test_subnegotiation_skipped(self):
         data = bytes([batclient.IAC, batclient.SB, 1, 2, 3,
                       batclient.IAC, batclient.SE])
-        text, prompt = self.c.handle_telnet("", data)
+        text, prompt = self.c.handle_telnet(data)
         self.assertEqual(text, "")
         self.assertFalse(prompt)
 
     def test_split_iac_ga_across_packets(self):
         # TCP voi katkaista sekvenssin: IAC jaa edelliseen pakettiin
-        text1, prompt1 = self.c.handle_telnet("", b"hungry" + bytes([batclient.IAC]))
+        text1, prompt1 = self.c.handle_telnet(b"hungry" + bytes([batclient.IAC]))
         self.assertEqual(text1, "hungry")
         self.assertFalse(prompt1)
 
-        text2, prompt2 = self.c.handle_telnet("", bytes([batclient.GA]))
+        text2, prompt2 = self.c.handle_telnet(bytes([batclient.GA]))
         self.assertEqual(text2, "")
         self.assertTrue(prompt2)
 
     def test_split_iac_will_echo_across_packets(self):
-        self.c.handle_telnet("", b"Password:" + bytes([batclient.IAC, batclient.WILL]))
-        self.c.handle_telnet("", bytes([batclient.TELOPT_ECHO]))
+        self.c.handle_telnet(b"Password:" + bytes([batclient.IAC, batclient.WILL]))
+        self.c.handle_telnet(bytes([batclient.TELOPT_ECHO]))
         self.assertTrue(self.c.echo_off)
 
     def test_iac_will_echo_split_into_three_packets(self):
-        self.c.handle_telnet("", bytes([batclient.IAC]))
-        self.c.handle_telnet("", bytes([batclient.WILL]))
-        self.c.handle_telnet("", bytes([batclient.TELOPT_ECHO]))
+        self.c.handle_telnet(bytes([batclient.IAC]))
+        self.c.handle_telnet(bytes([batclient.WILL]))
+        self.c.handle_telnet(bytes([batclient.TELOPT_ECHO]))
         self.assertTrue(self.c.echo_off)
 
     def test_incomplete_subnegotiation_is_buffered(self):
-        text1, _ = self.c.handle_telnet("", b"hi" + bytes([batclient.IAC, batclient.SB, 201]))
+        text1, _ = self.c.handle_telnet(b"hi" + bytes([batclient.IAC, batclient.SB, 201]))
         self.assertEqual(text1, "hi")
 
         text2, _ = self.c.handle_telnet(
-            "", bytes([1, 2, 3, batclient.IAC, batclient.SE]) + b"there")
+            bytes([1, 2, 3, batclient.IAC, batclient.SE]) + b"there")
         self.assertEqual(text2, "there")
 
     def test_runaway_subnegotiation_does_not_swallow_output(self):
         # Paattymaton SB ei saa niella loputtomasti tulostetta
-        self.c.handle_telnet("", bytes([batclient.IAC, batclient.SB]) + b"x" * (batclient.TELNET_PARTIAL_MAX + 1))
-        text, _ = self.c.handle_telnet("", b"nakyy viela")
+        self.c.handle_telnet(bytes([batclient.IAC, batclient.SB]) + b"x" * (batclient.TELNET_PARTIAL_MAX + 1))
+        text, _ = self.c.handle_telnet(b"nakyy viela")
         self.assertEqual(text, "nakyy viela")
 
 
