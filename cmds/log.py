@@ -2,7 +2,6 @@
 /log - Sessioiden tallennus tiedostoon
 """
 
-import os
 from datetime import datetime
 from pathlib import Path
 

@@ -8,7 +8,6 @@ import asyncio
 import curses
 import sys
 import re
-import os
 from collections import deque
 from pathlib import Path
 
@@ -17,7 +16,7 @@ import cmds
 # BatMUD palvelimen tiedot
 HOST = "bat.org"
 PORT = 23
-VERSION = "0.12.1"
+VERSION = "0.12.2"
 
 # Telnet protokolla konstantit
 IAC = 255   # Interpret As Command
@@ -95,11 +94,8 @@ def format_debug_bytes(data):
             result.append(f"[{b}]")
             i += 1
         else:
-            # Tavallinen merkki
-            try:
-                result.append(chr(b))
-            except:
-                result.append(f"[{b}]")
+            # Tavallinen merkki (b on aina 0-255, joten chr() ei voi heittää)
+            result.append(chr(b))
             i += 1
 
     return "".join(result)
@@ -686,7 +682,7 @@ class BatClient:
                     debug_str = format_debug_bytes(first_data)
                     self.add_output(f"[DEBUG] {debug_str}\n")
 
-                text, prompt_detected = self.handle_telnet("", first_data)
+                text, prompt_detected = self.handle_telnet(first_data)
                 self.process_server_text(text, prompt_detected)
 
                 return True
@@ -914,7 +910,7 @@ class BatClient:
                         self.add_output(f"[DEBUG] {debug_str}\n")
 
                     # Käsittele telnet-komennot (IAC)
-                    text, prompt_detected = self.handle_telnet("", data)
+                    text, prompt_detected = self.handle_telnet(data)
 
                     # Debug: näytä prompt-tila
                     if self.debug_mode and prompt_detected:
@@ -938,7 +934,7 @@ class BatClient:
         except asyncio.CancelledError:
             pass
 
-    def handle_telnet(self, text, raw_data):
+    def handle_telnet(self, raw_data):
         """Käsittele telnet-protokollan komennot ja tunnista promptit"""
         result = []
         prompt_detected = False
@@ -1323,7 +1319,7 @@ class BatClient:
                 self.writer.close()
                 try:
                     await self.writer.wait_closed()
-                except:
+                except Exception:
                     pass
 
 
