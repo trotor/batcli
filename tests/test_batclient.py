@@ -417,6 +417,7 @@ def make_screen_client():
     c.input_buffer = ""
     c.cursor_pos = 0
     c.log_file = None
+    c.unseen_rows = 0
     c.output_win = FakeWindow()
     c.input_win = FakeWindow()
     return c
@@ -460,6 +461,69 @@ class ProcessServerTextTest(unittest.TestCase):
         self.c.process_server_text("sp:50 > ", True)
         self.assertEqual(self.c.mud_prompt, "hp:100 sp:50 > ")
         self.assertEqual(list(self.c.output_lines), [])
+
+
+class CountDisplayRowsTest(unittest.TestCase):
+    def setUp(self):
+        self.c = make_screen_client()  # width 46 -> rivitys 45 sarakkeeseen
+
+    def test_short_lines_count_one_each(self):
+        self.assertEqual(self.c.count_display_rows(["aa", "bb", "cc"]), 3)
+
+    def test_empty_line_still_counts_one(self):
+        self.assertEqual(self.c.count_display_rows([""]), 1)
+
+    def test_wrapped_line_counts_all_its_rows(self):
+        # 100 merkkia 45 sarakkeeseen -> 45 + 45 + 10 = 3 rivia
+        self.assertEqual(self.c.count_display_rows(["x" * 100]), 3)
+
+
+class ScrollFreezeTest(unittest.TestCase):
+    def setUp(self):
+        self.c = make_screen_client()  # korkeus 12 -> output 10 rivia
+        for i in range(1, 31):
+            self.c.output_lines.append("rivi %02d" % i)
+
+    def test_view_stays_put_when_scrolled_back(self):
+        self.c.scroll_offset = 5
+        self.c.refresh_output()
+        before = self.c.output_win.drawn()
+
+        self.c.add_output("UUSI viesti mudista\n")
+
+        self.assertEqual(self.c.output_win.drawn(), before)
+
+    def test_scroll_offset_grows_by_the_added_rows(self):
+        self.c.scroll_offset = 5
+        self.c.add_output("eka\ntoka\n")
+        self.assertEqual(self.c.scroll_offset, 7)
+        self.assertEqual(self.c.unseen_rows, 2)
+
+    def test_counts_display_rows_not_logical_lines(self):
+        self.c.scroll_offset = 5
+        self.c.add_output("x" * 100 + "\n")  # yksi looginen rivi, 3 naytorivia
+        self.assertEqual(self.c.unseen_rows, 3)
+        self.assertEqual(self.c.scroll_offset, 8)
+
+    def test_nothing_changes_at_the_bottom(self):
+        self.c.scroll_offset = 0
+        self.c.add_output("uusi\n")
+        self.assertEqual(self.c.scroll_offset, 0)
+        self.assertEqual(self.c.unseen_rows, 0)
+
+    def test_bottom_view_still_follows_new_output(self):
+        self.c.scroll_offset = 0
+        self.c.add_output("VIIMEISIN\n")
+        self.assertEqual(self.c.output_win.drawn()[-1], "VIIMEISIN")
+
+    def test_unseen_clears_when_returning_to_the_bottom(self):
+        self.c.scroll_offset = 5
+        self.c.add_output("uusi\n")
+        self.assertEqual(self.c.unseen_rows, 1)
+
+        self.c.scroll_offset = 0  # kuten End tai Enter
+        self.c.refresh_output()
+        self.assertEqual(self.c.unseen_rows, 0)
 
 class MaxScrollOffsetTest(unittest.TestCase):
     def setUp(self):

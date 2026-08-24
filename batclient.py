@@ -16,7 +16,7 @@ import cmds
 # BatMUD palvelimen tiedot
 HOST = "bat.org"
 PORT = 23
-VERSION = "0.12.2"
+VERSION = "0.13.0"
 
 # Telnet protokolla konstantit
 IAC = 255   # Interpret As Command
@@ -176,6 +176,7 @@ class BatClient:
         self.cursor_pos = 0  # Kursorin paikka input_bufferissa
         self.output_lines = deque(maxlen=10000)
         self.scroll_offset = 0
+        self.unseen_rows = 0  # Vierityksen aikana kertynyt uusi tuloste (näyttöriveinä)
         self.reader = None
         self.writer = None
         self.command_history = deque(maxlen=100)
@@ -467,6 +468,17 @@ class BatClient:
 
         return rows
 
+    def count_display_rows(self, lines):
+        """Montako näyttöriviä annetut loogiset rivit vievät nykyisellä leveydellä.
+
+        Rivitys otetaan huomioon: yksi pitkä rivi voi olla monta näyttöriviä.
+        """
+        width = self.width - 1
+        return sum(
+            len(self.wrap_segments(self.parse_ansi(line), width))
+            for line in lines
+        )
+
     def max_scroll_offset(self):
         """Suurin sallittu scroll_offset näyttöriveinä.
 
@@ -498,10 +510,19 @@ class BatClient:
         if lines and lines[-1] == '':
             lines = lines[:-1]
 
+        new_lines = []
         for line in lines:
             # Poista muut kontrollimerkit paitsi ANSI (ESC)
             clean_line = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f]', '', line)
             self.output_lines.append(clean_line)
+            new_lines.append(clean_line)
+
+        # Jos käyttäjä lukee vanhempaa tekstiä, pidä näkymä paikallaan sen
+        # sijaan että uusi tuloste työntäisi sitä ylöspäin
+        if self.scroll_offset > 0 and new_lines:
+            added = self.count_display_rows(new_lines)
+            self.scroll_offset += added
+            self.unseen_rows += added
 
         self.refresh_output()
 
@@ -523,6 +544,10 @@ class BatClient:
         max_offset = max(0, len(rows) - output_height)
         if self.scroll_offset > max_offset:
             self.scroll_offset = max_offset
+
+        # Alalaidassa ei ole lukematonta - kaikki vierityspolut kulkevat tästä
+        if self.scroll_offset == 0:
+            self.unseen_rows = 0
 
         end = len(rows) - self.scroll_offset
         start = max(0, end - output_height)
@@ -559,6 +584,8 @@ class BatClient:
             status += " | 🐛" if self.status_emoji else " | DBG"
         if self.scroll_offset > 0:
             status += f" | ↑{self.scroll_offset}"
+            if self.unseen_rows > 0:
+                status += f" | +{self.unseen_rows} uutta"
         # Täytä koko rivi välilyönneillä jotta tausta on yhtenäinen
         status = status.ljust(self.width - 1)
         try:
@@ -566,6 +593,16 @@ class BatClient:
         except curses.error:
             pass
         self.status_win.noutrefresh()
+
+    def refresh_scroll(self):
+        """Piirrä tulostealue ja statusrivi vierityksen jälkeen.
+
+        Sisältää doupdate():n - ilman sitä vieritys ei näkyisi ennen kuin
+        jotain muuta tapahtuu (esim. palvelimelta tulee dataa).
+        """
+        self.refresh_output()
+        self.refresh_status()
+        curses.doupdate()
 
     def strip_ansi(self, text):
         """Poista ANSI-koodit tekstistä"""
@@ -684,6 +721,10 @@ class BatClient:
 
                 text, prompt_detected = self.handle_telnet(first_data)
                 self.process_server_text(text, prompt_detected)
+
+                # Statusrivi näyttäisi muuten DISCONNECTED kunnes palvelimelta
+                # tulee seuraava paketti
+                self.refresh_status()
 
                 return True
 
@@ -1245,23 +1286,19 @@ class BatClient:
                         # refresh_output rajaa ylisuuren arvon, joten tässä ei
                         # tarvitse käydä koko puskuria läpi ylärajan laskemiseksi
                         self.scroll_offset += (self.height - 3)
-                        self.refresh_output()
-                        self.refresh_status()
+                        self.refresh_scroll()
 
                     elif keycode == curses.KEY_NPAGE:  # Page Down - scroll
                         self.scroll_offset = max(0, self.scroll_offset - (self.height - 3))
-                        self.refresh_output()
-                        self.refresh_status()
+                        self.refresh_scroll()
 
                     elif keycode == curses.KEY_HOME:  # Home - scroll alkuun
                         self.scroll_offset = self.max_scroll_offset()
-                        self.refresh_output()
-                        self.refresh_status()
+                        self.refresh_scroll()
 
                     elif keycode == curses.KEY_END:  # End - scroll loppuun
                         self.scroll_offset = 0
-                        self.refresh_output()
-                        self.refresh_status()
+                        self.refresh_scroll()
 
                     elif keycode == 27:  # ESC - ei tehdä mitään (tai voi poistua)
                         pass
