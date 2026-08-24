@@ -16,6 +16,7 @@ A simple terminal-based MUD client for [BatMUD](https://www.bat.org) (bat.org:23
 - Line editing with cursor movement
 - Scroll back through output history
 - **Line wrapping**: Long lines wrap to the screen width at word boundaries, nothing gets cut off
+- **Stable scrollback**: While you read older text, new output does not push the view; the status bar shows how many rows are unread
 - Auto-login from .env file
 - **Prompt hold**: MUD prompt (IAC GA/EOR) displayed on input line
 - **Password hiding**: Input hidden when server requests password

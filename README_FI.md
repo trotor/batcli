@@ -14,6 +14,7 @@ Yksinkertainen terminaalipohjainen MUD-client [BatMUD](https://www.bat.org)-peli
 - Rivin muokkaus kursorilla
 - Vieritys taaksepäin tulostushistoriassa
 - **Rivitys**: Pitkät rivit rivitetään ruudun leveyteen sanarajoilta, mitään ei jää näkymättömiin
+- **Vakaa vieritys**: Kun luet vanhempaa tekstiä, uusi tuloste ei työnnä näkymää; statusrivi kertoo montako riviä on lukematta
 - Automaattinen kirjautuminen .env-tiedostosta
 - **Prompt hold**: MUD:n prompt (IAC GA/EOR) näkyy syöttörivillä
 - **Salasanan piilotus**: Syöte piilotetaan kun palvelin pyytää salasanaa
