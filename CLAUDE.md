@@ -14,6 +14,7 @@ Päivitä VERSION-muuttuja ennen commitia.
 ## Projektin rakenne
 
 - `batclient.py` - Pääsovellus (telnet-client BatMUD:iin)
+- `keychain.py` - Salasanan tallennus käyttöjärjestelmän avainnippuun
 - `cmds/` - Client-komennot (modulaarinen)
   - `__init__.py` - Komentojen latausmekanismi
   - `base.py` - Command base-luokka
@@ -24,6 +25,7 @@ Päivitä VERSION-muuttuja ennen commitia.
   - `connect.py` - /connect komento (yhdistä palvelimelle)
   - `disconnect.py` - /disconnect komento (katkaise yhteys)
   - `theme.py` - /theme komento (väriteeman vaihto)
+  - `keychain.py` - /keychain komento (salasana avainnippuun)
 - `tests/` - Yksikkötestit (python3 -m unittest discover -s tests)
 - `.env` - Käyttäjän asetukset ja tunnukset (ei versionhallinnassa)
 - `.env_sample` - Esimerkki .env-tiedostosta
