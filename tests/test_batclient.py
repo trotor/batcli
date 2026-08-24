@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import curses  # noqa: E402
 
 import batclient  # noqa: E402
+import keychain  # noqa: E402
 from batclient import BatClient, format_debug_bytes, THEMES, _to_curses_rgb  # noqa: E402
 
 
@@ -34,6 +35,115 @@ def make_client():
     c.telnet_partial = b""
     return c
 
+
+
+class FakeKeyring:
+    """Korvaa keyring-kirjaston: muistinvarainen tallennus."""
+
+    def __init__(self, raises=None):
+        self.store = {}
+        self.raises = raises
+
+    def get_password(self, service, account):
+        if self.raises:
+            raise self.raises
+        return self.store.get((service, account))
+
+    def set_password(self, service, account, password):
+        if self.raises:
+            raise self.raises
+        self.store[(service, account)] = password
+
+    def delete_password(self, service, account):
+        if self.raises:
+            raise self.raises
+        if (service, account) not in self.store:
+            raise RuntimeError("ei loydy")
+        del self.store[(service, account)]
+
+
+class KeychainModuleTest(unittest.TestCase):
+    def setUp(self):
+        self._real = keychain._keyring
+        self.fake = FakeKeyring()
+        keychain._keyring = self.fake
+
+    def tearDown(self):
+        keychain._keyring = self._real
+
+    def test_available_when_library_present(self):
+        self.assertTrue(keychain.is_available())
+
+    def test_not_available_without_library(self):
+        keychain._keyring = None
+        self.assertFalse(keychain.is_available())
+
+    def test_get_returns_none_without_library(self):
+        keychain._keyring = None
+        self.assertIsNone(keychain.get_password("Ambrosia"))
+
+    def test_set_raises_without_library(self):
+        keychain._keyring = None
+        with self.assertRaises(keychain.KeychainError):
+            keychain.set_password("Ambrosia", "hunter2")
+
+    def test_roundtrip(self):
+        keychain.set_password("Ambrosia", "hunter2")
+        self.assertEqual(keychain.get_password("Ambrosia"), "hunter2")
+
+    def test_separate_password_per_account(self):
+        keychain.set_password("Ambrosia", "eka")
+        keychain.set_password("Balor", "toka")
+        self.assertEqual(keychain.get_password("Ambrosia"), "eka")
+        self.assertEqual(keychain.get_password("Balor"), "toka")
+
+    def test_get_returns_none_when_backend_fails(self):
+        # Lukittu avainnippu tai puuttuva backend ei saa kaataa clientia
+        keychain._keyring = FakeKeyring(raises=RuntimeError("lukittu"))
+        self.assertIsNone(keychain.get_password("Ambrosia"))
+
+    def test_set_reports_backend_failure(self):
+        keychain._keyring = FakeKeyring(raises=RuntimeError("lukittu"))
+        with self.assertRaises(keychain.KeychainError):
+            keychain.set_password("Ambrosia", "hunter2")
+
+    def test_delete_returns_true_when_removed(self):
+        keychain.set_password("Ambrosia", "hunter2")
+        self.assertTrue(keychain.delete_password("Ambrosia"))
+        self.assertIsNone(keychain.get_password("Ambrosia"))
+
+    def test_delete_returns_false_when_nothing_stored(self):
+        self.assertFalse(keychain.delete_password("Ambrosia"))
+
+
+class ResolvePasswordTest(unittest.TestCase):
+    def setUp(self):
+        self._real = keychain._keyring
+        keychain._keyring = FakeKeyring()
+        self.c = make_client()
+        self.c.username = "Ambrosia"
+        self.c.env = {}
+
+    def tearDown(self):
+        keychain._keyring = self._real
+
+    def test_prefers_keychain_over_env(self):
+        self.c.env = {"BATMUD_PASS": "vanha-env-salasana"}
+        keychain.set_password("Ambrosia", "avainnipun-salasana")
+        self.assertEqual(self.c.resolve_password(), "avainnipun-salasana")
+
+    def test_falls_back_to_env(self):
+        self.c.env = {"BATMUD_PASS": "vanha-env-salasana"}
+        self.assertEqual(self.c.resolve_password(), "vanha-env-salasana")
+
+    def test_empty_when_neither_is_set(self):
+        self.assertEqual(self.c.resolve_password(), "")
+
+    def test_without_username_uses_env(self):
+        # Ilman tunnusta avainnipusta ei voi hakea mitaan
+        self.c.username = ""
+        self.c.env = {"BATMUD_PASS": "env-salasana"}
+        self.assertEqual(self.c.resolve_password(), "env-salasana")
 
 class FormatDebugBytesTest(unittest.TestCase):
     def test_plain_text(self):
@@ -418,6 +528,9 @@ def make_screen_client():
     c.cursor_pos = 0
     c.log_file = None
     c.unseen_rows = 0
+    c.input_capture = None
+    c.input_hidden = False
+    c.input_prompt = None
     c.output_win = FakeWindow()
     c.input_win = FakeWindow()
     return c
@@ -524,6 +637,143 @@ class ScrollFreezeTest(unittest.TestCase):
         self.c.scroll_offset = 0  # kuten End tai Enter
         self.c.refresh_output()
         self.assertEqual(self.c.unseen_rows, 0)
+
+
+class InputCaptureTest(unittest.IsolatedAsyncioTestCase):
+    """Seuraavan syoterivin ohjaus komennolle palvelimen sijaan."""
+
+    def setUp(self):
+        self.c = make_screen_client()
+        self.got = []
+
+        async def callback(value):
+            self.got.append(value)
+
+        self.callback = callback
+
+    def test_request_input_sets_prompt_and_hides(self):
+        self.c.request_input("Salasana: ", self.callback, hidden=True)
+        self.assertEqual(self.c.input_prompt, "Salasana: ")
+        self.assertTrue(self.c.input_hidden)
+
+    def test_request_input_clears_half_typed_buffer(self):
+        self.c.input_buffer = "puoliksi kirjoitettu"
+        self.c.cursor_pos = 8
+        self.c.request_input("Salasana: ", self.callback)
+        self.assertEqual(self.c.input_buffer, "")
+        self.assertEqual(self.c.cursor_pos, 0)
+
+    async def test_deliver_passes_typed_text_to_callback(self):
+        self.c.request_input("Salasana: ", self.callback, hidden=True)
+        self.c.input_buffer = "hunter2"
+        await self.c.deliver_captured_input()
+        self.assertEqual(self.got, ["hunter2"])
+
+    async def test_deliver_clears_capture_state(self):
+        self.c.request_input("Salasana: ", self.callback, hidden=True)
+        self.c.input_buffer = "hunter2"
+        await self.c.deliver_captured_input()
+        self.assertIsNone(self.c.input_capture)
+        self.assertFalse(self.c.input_hidden)
+        self.assertIsNone(self.c.input_prompt)
+        self.assertEqual(self.c.input_buffer, "")
+
+    async def test_password_never_reaches_command_history(self):
+        self.c.command_history = deque(maxlen=100)
+        self.c.request_input("Salasana: ", self.callback, hidden=True)
+        self.c.input_buffer = "hunter2"
+        await self.c.deliver_captured_input()
+        self.assertEqual(list(self.c.command_history), [])
+
+    def test_hidden_input_is_not_drawn_on_screen(self):
+        self.c.request_input("Salasana: ", self.callback, hidden=True)
+        self.c.input_buffer = "hunter2"
+        self.c.refresh_input()
+        drawn = " ".join(self.c.input_win.drawn())
+        self.assertIn("Salasana:", drawn)
+        self.assertNotIn("hunter2", drawn)
+
+    def test_capture_prompt_replaces_mud_prompt(self):
+        self.c.mud_prompt = "hp:100 sp:50 > "
+        self.c.request_input("Salasana: ", self.callback)
+        self.c.refresh_input()
+        drawn = " ".join(self.c.input_win.drawn())
+        self.assertIn("Salasana:", drawn)
+        self.assertNotIn("hp:100", drawn)
+
+
+class KeychainCommandTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        from cmds.keychain import KeychainCommand
+        self._real = keychain._keyring
+        keychain._keyring = FakeKeyring()
+        self.c = make_screen_client()
+        self.c.username = "Ambrosia"
+        self.c.env = {}
+        self.c.password = ""
+        self.cmd = KeychainCommand(self.c)
+
+    def tearDown(self):
+        keychain._keyring = self._real
+
+    def printed(self):
+        return "\n".join(self.c.output_lines)
+
+    async def test_set_asks_for_password_hidden(self):
+        await self.cmd.execute("set")
+        self.assertIsNotNone(self.c.input_capture)
+        self.assertTrue(self.c.input_hidden)
+
+    async def test_set_stores_the_typed_password(self):
+        await self.cmd.execute("set")
+        self.c.input_buffer = "hunter2"
+        await self.c.deliver_captured_input()
+        self.assertEqual(keychain.get_password("Ambrosia"), "hunter2")
+
+    async def test_set_takes_effect_without_restart(self):
+        await self.cmd.execute("set")
+        self.c.input_buffer = "hunter2"
+        await self.c.deliver_captured_input()
+        self.assertEqual(self.c.password, "hunter2")
+
+    async def test_empty_input_stores_nothing(self):
+        await self.cmd.execute("set")
+        self.c.input_buffer = ""
+        await self.c.deliver_captured_input()
+        self.assertIsNone(keychain.get_password("Ambrosia"))
+
+    async def test_password_is_never_echoed_to_output(self):
+        await self.cmd.execute("set")
+        self.c.input_buffer = "hunter2"
+        await self.c.deliver_captured_input()
+        self.assertNotIn("hunter2", self.printed())
+
+    async def test_status_does_not_reveal_the_password(self):
+        keychain.set_password("Ambrosia", "hunter2")
+        await self.cmd.execute("")
+        self.assertNotIn("hunter2", self.printed())
+
+    async def test_status_reports_when_stored(self):
+        keychain.set_password("Ambrosia", "hunter2")
+        await self.cmd.execute("")
+        self.assertIn("Ambrosia", self.printed())
+
+    async def test_remove_deletes_stored_password(self):
+        keychain.set_password("Ambrosia", "hunter2")
+        await self.cmd.execute("remove")
+        self.assertIsNone(keychain.get_password("Ambrosia"))
+
+    async def test_remove_falls_back_to_env_password(self):
+        keychain.set_password("Ambrosia", "hunter2")
+        self.c.env = {"BATMUD_PASS": "env-salasana"}
+        await self.cmd.execute("remove")
+        self.assertEqual(self.c.password, "env-salasana")
+
+    async def test_reports_when_keyring_is_missing(self):
+        keychain._keyring = None
+        await self.cmd.execute("set")
+        self.assertIn("keyring", self.printed())
+        self.assertIsNone(self.c.input_capture)
 
 class MaxScrollOffsetTest(unittest.TestCase):
     def setUp(self):

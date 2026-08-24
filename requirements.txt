@@ -1,8 +1,13 @@
-# BatCLI - No external dependencies
-# Uses only the Python standard library:
+# BatCLI
+#
+# Standard library only (nothing to install):
 # - asyncio      (networking, event loop)
 # - curses       (terminal UI)
 # - re           (ANSI / telnet parsing)
 # - pathlib      (file paths)
 # - datetime     (log timestamps)
 # - collections  (deque buffers)
+#
+# Optional: stores the password in the OS keychain via /keychain.
+# Without it BatCLI runs normally and falls back to BATMUD_PASS in .env.
+keyring

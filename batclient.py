@@ -12,11 +12,12 @@ from collections import deque
 from pathlib import Path
 
 import cmds
+import keychain
 
 # BatMUD palvelimen tiedot
 HOST = "bat.org"
 PORT = 23
-VERSION = "0.13.0"
+VERSION = "0.14.0"
 
 # Telnet protokolla konstantit
 IAC = 255   # Interpret As Command
@@ -190,6 +191,9 @@ class BatClient:
         self.log_filename = None  # Lokitiedoston polku
         self.user_aliases = {}  # Käyttäjän aliakset {nimi: komento}
         self.echo_off = False  # Salasanatila (TELOPT ECHO)
+        self.input_capture = None  # Kaappaa seuraavan syöterivin (callback)
+        self.input_hidden = False  # Piilota syöte kaappauksen ajaksi
+        self.input_prompt = None  # Kaappauksen oma kehote
         self.exit_message = None  # Viesti joka näytetään ohjelman lopussa
 
         # Auto-reconnect tila
@@ -204,7 +208,7 @@ class BatClient:
         # Lataa .env asetukset
         self.env = load_env()
         self.username = self.env.get('BATMUD_USER', '')
-        self.password = self.env.get('BATMUD_PASS', '')
+        self.password = self.resolve_password()
         self.auto_log = self.env.get('AUTO_LOG', '').lower() == 'true'
         self.log_dir = self.env.get('LOG_DIR', '')
         self.status_emoji = self.env.get('STATUS_EMOJI', '').lower() == 'true'
@@ -616,8 +620,14 @@ class BatClient:
         """Päivitä input-ikkuna MUD-promptilla"""
         self.input_win.erase()
 
-        # Käytä MUD:n promptia jos se on asetettu, muuten "> "
-        if self.mud_prompt:
+        # Kaappauksen oma kehote ohittaa MUD:n promptin
+        if self.input_prompt:
+            try:
+                self.input_win.addstr(0, 0, self.input_prompt[:self.width - 1])
+            except curses.error:
+                pass
+            prompt_len = len(self.input_prompt[:self.width - 1])
+        elif self.mud_prompt:
             # Näytä prompt väreineen
             prompt_col = 0
             parsed = self.parse_ansi(self.mud_prompt)
@@ -642,7 +652,7 @@ class BatClient:
 
         try:
             # Salasanatilassa ei näytetä syötettä
-            if self.echo_off:
+            if self.echo_off or self.input_hidden:
                 self.input_win.move(0, prompt_len)
             else:
                 # Laske mikä osa bufferista näytetään
@@ -664,6 +674,48 @@ class BatClient:
             pass
         self.input_win.touchwin()  # Merkitse ikkuna muuttuneeksi
         self.input_win.refresh()
+
+    def request_input(self, prompt, callback, hidden=False):
+        """Ohjaa seuraava syöterivi callbackille palvelimen sijaan.
+
+        Args:
+            prompt: Kehote joka näytetään syöterivillä
+            callback: async-funktio joka saa kirjoitetun tekstin
+            hidden: True piilottaa syötteen (salasanat)
+        """
+        self.input_prompt = prompt
+        self.input_capture = callback
+        self.input_hidden = hidden
+        self.input_buffer = ""
+        self.cursor_pos = 0
+        self.refresh_input()
+
+    async def deliver_captured_input(self):
+        """Anna kirjoitettu rivi odottavalle callbackille ja palauta tila."""
+        callback = self.input_capture
+        value = self.input_buffer
+
+        # Nollaa tila ennen callbackia, jotta se voi pyytää uuden syötteen
+        self.input_capture = None
+        self.input_hidden = False
+        self.input_prompt = None
+        self.input_buffer = ""
+        self.cursor_pos = 0
+        self.refresh_input()
+
+        if callback:
+            await callback(value)
+
+    def resolve_password(self):
+        """Hae salasana: avainnippu ensin, sitten .env.
+
+        Avainnippu on ensisijainen, mutta .env:n BATMUD_PASS jää toimimaan
+        jotta vanhat asennukset eivät hajoa.
+        """
+        stored = keychain.get_password(self.username)
+        if stored:
+            return stored
+        return self.env.get('BATMUD_PASS', '')
 
     def resolve_host_port(self):
         """Palauta (host, port) .env:stä tai oletukset (bat.org:23)."""
@@ -1191,6 +1243,14 @@ class BatClient:
                         self.refresh_input()
 
                     elif keycode in (curses.KEY_ENTER, 10, 13):  # Enter
+                        if self.input_capture:
+                            # Komento odottaa syötettä - älä lähetä palvelimelle
+                            await self.deliver_captured_input()
+                            self.refresh_output()
+                            # Callbackin viestit jäisivät muuten piirtämättä
+                            curses.doupdate()
+                            continue
+
                         cmd = self.input_buffer.strip()
 
                         if cmd.startswith('//'):
