@@ -17,7 +17,7 @@ import keychain
 # BatMUD palvelimen tiedot
 HOST = "bat.org"
 PORT = 23
-VERSION = "0.14.0"
+VERSION = "0.14.1"
 
 # Telnet protokolla konstantit
 IAC = 255   # Interpret As Command
@@ -229,6 +229,12 @@ class BatClient:
         curses.halfdelay(1)  # Palauta get_wch():stä 100ms jälkeen
         self.stdscr.keypad(True)
         curses.curs_set(1)
+        # Edellinen ohjelma (esim. herdr-panessa) voi jättää hiiriraportoinnin
+        # päälle, jolloin hiiren liikkeet tulisivat syötteeseen roskana.
+        # mousemask(0) ei auta: ncurses nollaa vain itse päälle laittamansa.
+        # curses.putp jäisi C-puskuriin, joten kirjoitetaan suoraan.
+        sys.stdout.write('\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?1006l')
+        sys.stdout.flush()
 
         self.setup_windows()
 
