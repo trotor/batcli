@@ -53,11 +53,11 @@ class Command:
 
     def error(self, text):
         """Tulosta virheilmoitus."""
-        self.client.add_output(f"*** Virhe: {text} ***\n")
+        self.client.add_output(f"*** Virhe: {text.strip()} ***\n")
 
     def info(self, text):
         """Tulosta info-viesti."""
-        self.client.add_output(f"*** {text} ***\n")
+        self.client.add_output(f"*** {text.strip()} ***\n")
 
     async def send(self, cmd):
         """Lähetä komento MUD-palvelimelle."""

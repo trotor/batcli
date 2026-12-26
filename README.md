@@ -26,6 +26,7 @@ A simple terminal-based MUD client for [BatMUD](https://www.bat.org) (bat.org:23
 - **Session logging**: Save sessions to file with `/log`
 - **Auto-logging**: Automatically start logging on connect via .env
 - **User aliases**: Create shortcuts for commands with `/alias`
+- **White highlight**: Highlighted white text gets its own background so it stands out from normal text, adjustable with `/highlight`
 - **Color themes**: Switch the color palette with `/theme` (default, matrix, amber, solarized)
 - **Auto-reconnect**: Automatically reconnects with backoff on unexpected disconnect (disable with `AUTO_RECONNECT=false`)
 
@@ -37,7 +38,7 @@ A simple terminal-based MUD client for [BatMUD](https://www.bat.org) (bat.org:23
 ## Installation
 
 ```bash
-git clone https://github.com/yourusername/batcli.git
+git clone https://github.com/trotor/batcli.git
 cd batcli
 ```
 
@@ -69,6 +70,8 @@ cp .env_sample .env
 # Edit .env with your credentials
 ```
 
+Auto-login only happens on the server configured in `.env` (default bat.org:23). `/connect` to another server never sends your credentials.
+
 ### Optional: Auto-logging
 
 Enable automatic session logging by adding to your `.env`:
@@ -84,6 +87,14 @@ Use emoji instead of text in status bar:
 
 ```bash
 STATUS_EMOJI=true  # Shows 📝 🐛 instead of LOG DBG
+```
+
+### Optional: White highlight
+
+Many fonts have no bold face, so highlighted white can look like normal text. BatCLI marks it with a dark gray background by default (needs a 256-color terminal). Try the options with `/highlight <mode>` and keep one in `.env`:
+
+```bash
+HIGHLIGHT=background  # background, bright, yellow, underline or off
 ```
 
 ## Usage
@@ -122,6 +133,8 @@ All commands starting with `/` are handled by the client. Use `//` to send a lit
 | `/help` | Show help |
 | `/clear` | Clear the screen |
 | `/theme [name]` | Change color theme (default, matrix, amber, solarized) |
+| `/highlight [mode]` | Choose how highlighted white is shown (background, bright, yellow, underline, off) |
+| `/keychain [set\|remove]` | Show, store or remove the password in the OS keychain |
 | `/connect [host] [port]` | Connect to server (uses .env or defaults to bat.org:23) |
 | `/disconnect` | Disconnect from server (stays in console) |
 | `/log [on\|off]` | Start/stop session logging |

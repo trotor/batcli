@@ -14,6 +14,7 @@ Aja:
 import os
 import sys
 import unittest
+import unittest.mock
 from collections import deque
 
 # Lisää projektin juuri importtipolkuun
@@ -21,6 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import curses  # noqa: E402
 
+import ansi  # noqa: E402
 import batclient  # noqa: E402
 import keychain  # noqa: E402
 from batclient import BatClient, format_debug_bytes, THEMES, _to_curses_rgb  # noqa: E402
@@ -314,6 +316,49 @@ class SendCommandTest(unittest.IsolatedAsyncioTestCase):
         await self.c.send_command("hunter2", is_password=True)
         self.assertEqual(self.c.writer.sent, [b"hunter2\n"])
 
+class SendEncodingTest(unittest.IsolatedAsyncioTestCase):
+    async def test_unencodable_character_keeps_the_connection(self):
+        c = make_client()
+        c.command_history = deque()
+        c.writer, c.reader = FakeWriter(), object()
+        sent = []
+        c.writer.write = sent.append
+        await c.send_command("10 € ÿ")
+        self.assertIsNotNone(c.writer)
+        self.assertEqual(sent, [b"10 ? \xff\xff\n"])
+
+
+class AutoLoginTest(unittest.IsolatedAsyncioTestCase):
+    async def login(self, target):
+        c = make_client()
+        c.env = {}
+        c.username, c.password = "Ambrosia", "hunter2"
+        c.current_target = target
+        c.output, c.sent = [], []
+        c.add_output = c.output.append
+
+        async def send(cmd, is_password=False):
+            c.sent.append(cmd)
+
+        async def no_wait(_):
+            pass
+
+        c.send_command = send
+        with unittest.mock.patch.object(batclient.asyncio, "sleep", no_wait):
+            await c.auto_login()
+        return c
+
+    async def test_logs_in_to_own_server(self):
+        c = await self.login(("BAT.org", 23))
+        self.assertEqual(c.sent, ["Ambrosia", "hunter2"])
+
+    async def test_other_server_gets_no_credentials(self):
+        for target in (("example.org", 23), ("bat.org", 4000), None):
+            c = await self.login(target)
+            self.assertEqual(c.sent, [], target)
+            self.assertIn("Eri palvelin", c.output[0])
+
+
 class ExpandAliasTest(unittest.TestCase):
     def setUp(self):
         self.c = make_client()
@@ -363,6 +408,116 @@ class ParseAnsiTest(unittest.TestCase):
         result = self.c.parse_ansi("\x1b[0mhi")
         text = "".join(seg for seg, _ in result)
         self.assertEqual(text, "hi")
+
+
+class StyleTest(unittest.TestCase):
+    """SGR-koodien tulkinta (ansi.py)."""
+
+    def style_of(self, codes):
+        return ansi.parse_styles(f"\x1b[{codes}mx")[0][1]
+
+    def test_bold_off_code(self):
+        parts = ansi.parse_styles("\x1b[1mon\x1b[22moff")
+        self.assertEqual([p[1].bold for p in parts], [True, False])
+
+    def test_bright_and_background_colors(self):
+        self.assertEqual(self.style_of("97").fg, 15)
+        self.assertEqual(self.style_of("41").bg, 1)
+
+    def test_palette_arguments_are_not_separate_codes(self):
+        style = self.style_of("38;5;1")
+        self.assertEqual((style.fg, style.bold), (1, False))
+        self.assertEqual(self.style_of("48;5;31"),
+                         ansi.DEFAULT_STYLE._replace(bg=31))
+
+    def test_rgb_arguments_are_skipped(self):
+        self.assertEqual(self.style_of("38;2;1;4;7"), ansi.DEFAULT_STYLE)
+
+    def test_truncated_palette_code_is_safe(self):
+        self.assertEqual(self.style_of("38;5"), ansi.DEFAULT_STYLE)
+
+    def test_style_roundtrip(self):
+        style = ansi.Style(208, 4, True, True, True)
+        self.assertEqual(ansi.parse_styles(ansi.style_to_sgr(style) + "x"),
+                         [("x", style)])
+
+    def test_clean_escapes_keeps_only_colors(self):
+        self.assertEqual(ansi.clean_escapes("\x1b[2J\x1b[1mA\x1b[K\x1b"), "\x1b[1mA")
+
+
+class StyleAttrTest(unittest.TestCase):
+    """Valkoisen korostuksen on erotuttava muustakin kuin lihavoinnista."""
+
+    def setUp(self):
+        self.c = make_client()
+        self.c.colors = 256
+        # (fg, bg) näkyviin attribuutin sijaan
+        self.pairs = []
+        self.c.pair_attr = lambda fg, bg: self.pairs.append((fg, bg)) or 0
+
+    def attr(self, codes):
+        self.pairs.clear()
+        attr = self.c.parse_ansi(f"\x1b[{codes}mx")[0][1]
+        return self.pairs[0], attr
+
+    def test_all_white_highlights_get_the_marker(self):
+        for codes in ("1", "1;37", "97"):
+            pair, attr = self.attr(codes)
+            self.assertEqual(pair, (15, batclient.HIGHLIGHT_BG), codes)
+            self.assertTrue(attr & curses.A_BOLD)
+
+    def test_normal_white_is_untouched(self):
+        self.assertEqual(self.attr("37"), ((7, -1), curses.A_NORMAL))
+
+    def test_bold_color_becomes_bright(self):
+        self.assertEqual(self.attr("1;31")[0], (9, -1))
+
+    def test_explicit_background_is_kept(self):
+        self.assertEqual(self.attr("1;37;41")[0], (15, 1))
+
+    def test_modes(self):
+        expected = {"bright": (15, -1), "yellow": (batclient.HIGHLIGHT_YELLOW, -1),
+                    "underline": (15, -1), "off": (7, -1)}
+        for mode, pair in expected.items():
+            self.assertTrue(self.c.set_highlight(mode))
+            got, attr = self.attr("1;37")
+            self.assertEqual(got, pair, mode)
+            self.assertEqual(bool(attr & curses.A_UNDERLINE), mode == "underline")
+
+    def test_unknown_mode_keeps_current(self):
+        self.assertFalse(self.c.set_highlight("nope"))
+        self.assertEqual(self.c.highlight, "background")
+
+    def test_eight_color_terminal_uses_bold(self):
+        self.c.colors = 8
+        self.assertEqual(self.attr("97"), ((7, -1), curses.A_BOLD))
+        self.assertEqual(self.attr("38;5;208")[0], (-1, -1))
+
+
+class EnvValueTest(unittest.TestCase):
+    def test_hash_inside_value_is_kept(self):
+        self.assertEqual(batclient.parse_env_value("abc#123"), "abc#123")
+
+    def test_inline_comment_is_removed(self):
+        self.assertEqual(batclient.parse_env_value("true   # note"), "true")
+        self.assertEqual(batclient.parse_env_value("  # note"), "")
+
+    def test_quotes_protect_the_value(self):
+        self.assertEqual(batclient.parse_env_value('"a #b" # note'), "a #b")
+
+
+class SessionStateTest(unittest.TestCase):
+    def test_new_session_forgets_the_old_one(self):
+        c = make_client()
+        c.refresh_input = lambda: None
+        c.echo_off = True
+        c.partial_line = "half"
+        c.telnet_partial = b"\xff"
+        c.server_style = ansi.Style(1, -1, True, False, False)
+        c.begin_session("example.org", 4000)
+        self.assertEqual(c.current_target, ("example.org", 4000))
+        self.assertEqual((c.echo_off, c.partial_line, c.telnet_partial, c.server_style),
+                         (False, "", b"", ansi.DEFAULT_STYLE))
 
 
 class ResolveHostPortTest(unittest.TestCase):
@@ -574,6 +729,15 @@ class ProcessServerTextTest(unittest.TestCase):
         self.c.process_server_text("sp:50 > ", True)
         self.assertEqual(self.c.mud_prompt, "hp:100 sp:50 > ")
         self.assertEqual(list(self.c.output_lines), [])
+
+
+class ColorCarryTest(unittest.TestCase):
+    def test_color_continues_on_the_next_line(self):
+        text, style = ansi.carry_style("\x1b[1;32ma\nb\x1b[0m\nc\n", ansi.DEFAULT_STYLE)
+        styles = [ansi.parse_styles(line)[0][1] for line in text.split("\n")[:3]]
+        self.assertEqual([(st.fg, st.bold) for st in styles],
+                         [(2, True), (2, True), (-1, False)])
+        self.assertEqual(style, ansi.DEFAULT_STYLE)
 
 
 class CountDisplayRowsTest(unittest.TestCase):

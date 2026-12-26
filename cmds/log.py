@@ -42,9 +42,7 @@ class LogCommand(Command):
             self.output(f"  Tiedosto: {self.client.log_filename}\n")
             return
 
-        # Luo logs-kansio
-        logs_dir = Path(__file__).resolve().parent.parent / "logs"
-        logs_dir.mkdir(exist_ok=True)
+        logs_dir = self.client.log_directory()
 
         # Määritä tiedostonimi
         if filename:
@@ -57,6 +55,7 @@ class LogCommand(Command):
             log_path = logs_dir / f"{timestamp}.log"
 
         try:
+            logs_dir.mkdir(parents=True, exist_ok=True)
             self.client.log_file = open(log_path, 'a', encoding='utf-8')
             self.client.log_filename = str(log_path)
 

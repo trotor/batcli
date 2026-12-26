@@ -53,16 +53,9 @@ class ConnectCommand(Command):
         # Jos ei parametreja, yritä käyttää .env:n arvoja
         if host is None or port is None:
             # Tarkista .env
-            env_host = self.client.env.get('BATMUD_HOST', '').strip()
-            env_port_str = self.client.env.get('BATMUD_PORT', '').strip()
-
-            if env_host and env_port_str:
-                host = env_host
-                try:
-                    port = int(env_port_str)
-                except ValueError:
-                    self.error(f"Virheellinen BATMUD_PORT .env tiedostossa: {env_port_str}\n")
-                    return True
+            env = self.client.env
+            if env.get('BATMUD_HOST', '').strip() or env.get('BATMUD_PORT', '').strip():
+                host, port = self.client.resolve_host_port()
             else:
                 # Ei .env:ssä, käytetään oletusarvoja
                 self.info("Ei yhteystietoja annettu eikä .env-tiedostossa.\n")
@@ -77,7 +70,10 @@ class ConnectCommand(Command):
         import asyncio
         self.output(f"Yhdistetään palvelimeen {host}:{port}...\n")
         try:
-            self.client.reader, self.client.writer = await asyncio.open_connection(host, port)
+            self.client.reader, self.client.writer = await asyncio.wait_for(
+                asyncio.open_connection(host, port), timeout=10.0
+            )
+            self.client.begin_session(host, port)
             self.info("Yhteys muodostettu!\n")
 
             # Päivitä statusbaari
@@ -91,9 +87,12 @@ class ConnectCommand(Command):
                 self.client.read_task = asyncio.create_task(self.client.read_from_server())
 
             # Käynnistä auto-login jos määritelty
-            if self.client.username and self.client.password:
+            if self.client.username:
                 asyncio.create_task(self.client.auto_login())
 
+            return True
+        except asyncio.TimeoutError:
+            self.error("Yhteysaikakatkaisu - palvelimeen ei saatu yhteyttä")
             return True
         except Exception as e:
             self.error(f"Yhteysvirhe: {e}\n")

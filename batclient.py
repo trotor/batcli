@@ -13,11 +13,14 @@ from pathlib import Path
 
 import cmds
 import keychain
+from ansi import (
+    DEFAULT_STYLE, carry_style, clean_escapes, parse_styles
+)
 
 # BatMUD palvelimen tiedot
 HOST = "bat.org"
 PORT = 23
-VERSION = "0.14.1"
+VERSION = "0.15.0"
 
 # Telnet protokolla konstantit
 IAC = 255   # Interpret As Command
@@ -102,6 +105,21 @@ def format_debug_bytes(data):
     return "".join(result)
 
 
+def parse_env_value(value):
+    """Poista .env-arvosta lainausmerkit ja perässä oleva kommentti.
+
+    Kommentti alkaa vasta välilyönnin jälkeisestä #:sta, jotta esimerkiksi
+    salasana abc#123 säilyy kokonaisena.
+    """
+    value = value.strip()
+    if value[:1] in ('"', "'"):
+        end = value.find(value[0], 1)
+        if end > 0:
+            return value[1:end]
+    value = re.split(r'(?:^|\s)#', value, maxsplit=1)[0]
+    return value.strip().strip('"').strip("'")
+
+
 def load_env():
     """Lataa .env tiedosto"""
     # resolve() seuraa symlinkit todelliseen sijaintiin
@@ -114,12 +132,7 @@ def load_env():
                 line = line.strip()
                 if line and not line.startswith('#') and '=' in line:
                     key, _, value = line.partition('=')
-                    # Poista inline-kommentit (# ja sen jälkeen)
-                    if '#' in value:
-                        value = value.split('#')[0]
-                    # Poista mahdolliset lainausmerkit
-                    value = value.strip().strip('"').strip("'")
-                    env_vars[key.strip()] = value
+                    env_vars[key.strip()] = parse_env_value(value)
 
     return env_vars
 
@@ -169,7 +182,30 @@ THEMES = {
 }
 
 
+def _brighten(rgb):
+    """Kirkas versio teeman perusväristä (värit 8-15)."""
+    return tuple(round(c + (255 - c) * 0.45) for c in rgb)
+
+
+# Miten korostettu valkoinen (lihavoitu valkoinen tai oletusväri) näytetään.
+# Pelkkä lihavointi ei riitä: monessa fontissa (esim. Monaco) ei ole lihavaa
+# leikkausta, ja päätteen oletusväri on usein jo lähes valkoinen.
+HIGHLIGHT_MODES = ("background", "bright", "yellow", "underline", "off")
+HIGHLIGHT_BG = 238      # tummanharmaa
+HIGHLIGHT_YELLOW = 229  # vaalea keltainen
+
+# curses.color_pair() mahtuu attribuuttiin vain pariin 255 asti
+STATUS_PAIR = 16
+FIRST_DYNAMIC_PAIR = 17
+LAST_PAIR = 255
+
+
 class BatClient:
+    colors = 8                    # Päätteen värimäärä, selviää __init__:ssä
+    highlight = "background"      # Valkoisen korostustapa
+    server_style = DEFAULT_STYLE  # Palvelimen auki jättämä väri
+    current_target = None         # (host, port) johon viimeksi yhdistettiin
+
     def __init__(self, stdscr):
         self.stdscr = stdscr
         self.running = True
@@ -220,6 +256,10 @@ class BatClient:
         curses.start_color()
         curses.use_default_colors()
 
+        self.colors = curses.COLORS
+        self.color_pairs = {}  # {(fg, bg): väripari}, täyttyy tarpeen mukaan
+        self.set_highlight(self.env.get('HIGHLIGHT', ''))
+
         # Luo väriparit: pari (väri+1) näyttää curses-värin (0-7)
         self.setup_color_pairs()
 
@@ -249,7 +289,7 @@ class BatClient:
 
         # Status bar
         self.status_win = curses.newwin(1, self.width, self.height - 2, 0)
-        self.status_win.bkgd(' ', curses.color_pair(16))
+        self.status_win.bkgd(' ', curses.color_pair(STATUS_PAIR))
 
         # Input-ikkuna (viimeinen rivi)
         self.input_win = curses.newwin(1, self.width, self.height - 1, 0)
@@ -288,11 +328,11 @@ class BatClient:
         status_fg = theme.get("status_fg", curses.COLOR_WHITE)
         status_bg = theme.get("status_bg", curses.COLOR_BLUE)
         try:
-            curses.init_pair(16, status_fg, status_bg)
+            curses.init_pair(STATUS_PAIR, status_fg, status_bg)
         except curses.error:
             pass
         if getattr(self, "status_win", None):
-            self.status_win.bkgd(' ', curses.color_pair(16))
+            self.status_win.bkgd(' ', curses.color_pair(STATUS_PAIR))
 
         # Palettivärit otetaan käyttöön init_color():lla. Käynnistyksessä
         # "default"-teemaa EI sovelleta, jotta päätteen oma väriskeema säilyy;
@@ -300,7 +340,10 @@ class BatClient:
         colors = theme.get("colors")
         if colors and (announce or name != "default"):
             if curses.can_change_color():
-                for idx, (r, g, b) in enumerate(colors):
+                palette = list(colors)
+                if self.colors >= 16:
+                    palette += [_brighten(rgb) for rgb in colors]
+                for idx, (r, g, b) in enumerate(palette):
                     try:
                         curses.init_color(idx, _to_curses_rgb(r),
                                           _to_curses_rgb(g), _to_curses_rgb(b))
@@ -319,68 +362,71 @@ class BatClient:
             self.refresh_input()
         return True
 
+    def set_highlight(self, mode):
+        """Vaihda valkoisen korostustapa. Palauttaa False jos tapa on tuntematon."""
+        mode = mode.strip().lower()
+        if mode not in HIGHLIGHT_MODES:
+            return False
+        self.highlight = mode
+        return True
+
+    def pair_attr(self, fg, bg):
+        """Hae tai luo väripari. Oletusvärit (-1, -1) eivät tarvitse paria."""
+        if fg < 0 and bg < 0:
+            return 0
+        if bg < 0 and fg < 8:
+            return curses.color_pair(fg + 1)
+        pair = self.color_pairs.get((fg, bg))
+        if pair is None:
+            pair = FIRST_DYNAMIC_PAIR + len(self.color_pairs)
+            if pair > min(LAST_PAIR, curses.COLOR_PAIRS - 1):
+                return 0  # Parit lopussa - näytä teksti oletusvärillä
+            try:
+                curses.init_pair(pair, fg, bg)
+            except curses.error:
+                return 0
+            self.color_pairs[(fg, bg)] = pair
+        return curses.color_pair(pair)
+
+    def style_attr(self, style):
+        """Muunna palvelimen pyytämä tyyli curses-attribuutiksi."""
+        fg, bg = style.fg, style.bg
+        bold = style.bold or 8 <= fg <= 15
+        underline = style.underline
+
+        if self.colors < 16:
+            # Kirkkaita värejä ei ole: perusväri ja lihavointi
+            fg = fg - 8 if 8 <= fg <= 15 else fg
+            bg = bg - 8 if 8 <= bg <= 15 else bg
+        elif bold and self.highlight != "off":
+            if 0 <= fg <= 7:
+                fg += 8
+            if fg in (-1, 15) and bg < 0 and not style.reverse:
+                fg = 15
+                if self.highlight == "background":
+                    bg = HIGHLIGHT_BG if self.colors >= 256 else 8
+                elif self.highlight == "yellow":
+                    fg = HIGHLIGHT_YELLOW if self.colors >= 256 else 11
+                elif self.highlight == "underline":
+                    underline = True
+
+        # Väri jota pääte ei tunne -> oletusväri
+        fg = fg if fg < self.colors else -1
+        bg = bg if bg < self.colors else -1
+
+        attr = curses.A_NORMAL | self.pair_attr(fg, bg)
+        if bold:
+            attr |= curses.A_BOLD
+        if underline:
+            attr |= curses.A_UNDERLINE
+        if style.reverse:
+            attr |= curses.A_REVERSE
+        return attr
+
     def parse_ansi(self, text):
         """Parsii ANSI-koodit ja palauttaa listan (teksti, attribuutit) pareja"""
-        result = []
-        current_attr = curses.A_NORMAL
-        current_fg = -1      # curses-värin indeksi 0-7, tai -1 = päätteen oletus
-        bold = False         # erillinen lihavointi (koodi 1)
-        bright = False       # kirkas väri (koodit 90-97)
-
-        # ANSI escape sequence pattern
-        ansi_pattern = re.compile(r'\x1b\[([0-9;]*)m')
-
-        def make_attr():
-            attr = current_attr
-            if current_fg >= 0:
-                # ANSI-väri c (0-7) -> väripari c+1 (pari 0 on varattu curses:lle)
-                attr |= curses.color_pair(current_fg + 1)
-            if bold or bright:
-                attr |= curses.A_BOLD
-            return attr
-
-        pos = 0
-        for match in ansi_pattern.finditer(text):
-            # Lisää teksti ennen ANSI-koodia
-            if match.start() > pos:
-                result.append((text[pos:match.start()], make_attr()))
-
-            # Käsittele ANSI-koodi
-            codes = match.group(1).split(';') if match.group(1) else ['0']
-            for code in codes:
-                try:
-                    code_int = int(code) if code else 0
-                except ValueError:
-                    code_int = 0
-
-                if code_int == 0:  # Reset
-                    current_attr = curses.A_NORMAL
-                    current_fg = -1
-                    bold = False
-                    bright = False
-                elif code_int == 1:  # Bold
-                    bold = True
-                elif code_int == 4:  # Underline
-                    current_attr |= curses.A_UNDERLINE
-                elif code_int == 7:  # Reverse
-                    current_attr |= curses.A_REVERSE
-                elif 30 <= code_int <= 37:  # Foreground (normaali)
-                    current_fg = code_int - 30
-                    bright = False
-                elif 90 <= code_int <= 97:  # Foreground (kirkas)
-                    current_fg = code_int - 90
-                    bright = True
-                elif code_int == 39:  # Default foreground
-                    current_fg = -1
-                    bright = False
-
-            pos = match.end()
-
-        # Lisää loppu teksti
-        if pos < len(text):
-            result.append((text[pos:], make_attr()))
-
-        return result
+        return [(part, self.style_attr(style))
+                for part, style in parse_styles(text)]
 
     def wrap_segments(self, segments, width):
         """Jaa parse_ansi():n palat näyttöriveihin, joiden leveys on enintään width.
@@ -502,7 +548,7 @@ class BatClient:
     def add_output(self, text):
         """Lisää tekstiä output-ikkunaan"""
         # Poista CR (telnet käyttää CR+LF, meille riittää LF)
-        text = text.replace('\r', '')
+        text = clean_escapes(text.replace('\r', ''))
 
         # Kirjoita lokiin (ilman ANSI-koodeja)
         if self.log_file:
@@ -599,7 +645,7 @@ class BatClient:
         # Täytä koko rivi välilyönneillä jotta tausta on yhtenäinen
         status = status.ljust(self.width - 1)
         try:
-            self.status_win.addstr(0, 0, status, curses.color_pair(16) | curses.A_BOLD)
+            self.status_win.addstr(0, 0, status, curses.color_pair(STATUS_PAIR) | curses.A_BOLD)
         except curses.error:
             pass
         self.status_win.noutrefresh()
@@ -743,6 +789,20 @@ class BatClient:
         self.reader = None
         self.writer = None
 
+    def begin_session(self, host, port):
+        """Nollaa edellisen yhteyden tila, kun uusi yhteys on muodostettu.
+
+        Muuten esim. kesken salasanan syötön katkennut yhteys jättäisi syötteen
+        piiloon ja vanha keskeneräinen rivi sotkisi uuden yhteyden alun.
+        """
+        self.current_target = (host, port)
+        self.partial_line = ""
+        self.telnet_partial = b""
+        self.mud_prompt = ""
+        self.echo_off = False
+        self.server_style = DEFAULT_STYLE
+        self.refresh_input()
+
     async def connect(self):
         """Yhdistä BatMUD-palvelimeen"""
         host, port = self.resolve_host_port()
@@ -754,6 +814,7 @@ class BatClient:
                 asyncio.open_connection(host, port),
                 timeout=10.0
             )
+            self.begin_session(host, port)
             self.add_output("*** TCP-yhteys muodostettu, odotetaan palvelimen vastausta... ***\n")
             curses.doupdate()  # Päivitä näyttö heti
 
@@ -808,27 +869,28 @@ class BatClient:
             self.add_output(f"*** Yhteysvirhe: {e} ***\n")
             return False
 
+    def log_directory(self):
+        """Lokikansio: LOG_DIR tai oletuksena logs/ ohjelman kansiossa."""
+        if self.log_dir:
+            return Path(self.log_dir).expanduser()
+        return Path(__file__).resolve().parent / "logs"
+
     def start_auto_log(self):
         """Käynnistä automaattinen loggaus jos asetettu .env:ssä."""
-        if not self.auto_log:
+        # Uudelleenyhdistäessä sama loki jatkuu
+        if not self.auto_log or self.log_file:
             return
 
         from datetime import datetime
-        from pathlib import Path
 
-        # Määritä logs-kansio
-        if self.log_dir:
-            logs_dir = Path(self.log_dir)
-        else:
-            logs_dir = Path(__file__).resolve().parent / "logs"
-
-        logs_dir.mkdir(exist_ok=True)
+        logs_dir = self.log_directory()
 
         # Luo tiedostonimi
         timestamp = datetime.now().strftime("%Y%m%d%H%M")
         log_path = logs_dir / f"{timestamp}.log"
 
         try:
+            logs_dir.mkdir(parents=True, exist_ok=True)
             self.log_file = open(log_path, 'a', encoding='utf-8')
             self.log_filename = str(log_path)
 
@@ -842,8 +904,23 @@ class BatClient:
         except Exception as e:
             self.add_output(f"*** Auto-log virhe: {e} ***\n")
 
+    def is_own_server(self):
+        """Onko yhteys asetusten palvelimeen (.env tai oletus)."""
+        if self.current_target is None:
+            return False
+        host, port = self.current_target
+        own_host, own_port = self.resolve_host_port()
+        return (host.lower(), port) == (own_host.lower(), own_port)
+
     async def auto_login(self):
         """Automaattinen kirjautuminen .env tiedoista"""
+        if self.username and not self.is_own_server():
+            # Tunnus ja salasana kuuluvat vain omalle palvelimelle
+            self.add_output(
+                "*** Eri palvelin kuin asetuksissa - automaattista "
+                "kirjautumista ei tehdä ***\n"
+            )
+            return
         if self.username and self.password:
             self.add_output("*** Automaattinen kirjautuminen... ***\n")
             # Odota hetki että palvelin on valmis
@@ -871,8 +948,7 @@ class BatClient:
             reason: Syy joka näytetään käyttäjälle
             reconnect: Yritetäänkö yhdistää automaattisesti uudelleen
         """
-        self.reader = None
-        self.writer = None
+        self.close_connection()
 
         # Käyttäjän tarkoituksellinen katkaisu - älä meluta äläkä yhdistä
         if self.intentional_disconnect:
@@ -911,12 +987,14 @@ class BatClient:
                         or self.reader is not None):
                     break
 
-                host, port = self.resolve_host_port()
+                # Sama palvelin kuin ennen katkosta, myös /connect <host> <port>
+                host, port = self.current_target or self.resolve_host_port()
                 try:
                     self.reader, self.writer = await asyncio.wait_for(
                         asyncio.open_connection(host, port),
                         timeout=10.0
                     )
+                    self.begin_session(host, port)
                     self.intentional_disconnect = False
                     self.reconnecting = False
                     self.reconnect_attempt = 0
@@ -957,6 +1035,11 @@ class BatClient:
             text: Telnet-komennoista puhdistettu teksti
             prompt_detected: Tuliko datan mukana IAC GA/EOR
         """
+        def carry(part):
+            """Jatka edelliseltä riviltä auki jäänyttä väriä"""
+            part, self.server_style = carry_style(part, self.server_style)
+            return part
+
         # Yhdistä edellinen keskeneräinen rivi
         text = self.partial_line + text
         self.partial_line = ""
@@ -966,24 +1049,24 @@ class BatClient:
             last_newline = text.rfind('\n')
             if last_newline >= 0:
                 # Tulosta kaikki ennen promptia
-                self.add_output(text[:last_newline + 1])
+                self.add_output(carry(text[:last_newline + 1]))
                 # Tallenna prompt
-                self.mud_prompt = text[last_newline + 1:]
+                self.mud_prompt = clean_escapes(carry(text[last_newline + 1:]))
             else:
                 # Ei rivinvaihtoja - koko teksti on prompt
-                self.mud_prompt = text
+                self.mud_prompt = clean_escapes(carry(text))
             self.refresh_input()
         else:
             # Tarkista onko keskeneräinen rivi (ei pääty \n)
             if text and not text.endswith('\n'):
                 last_newline = text.rfind('\n')
                 if last_newline >= 0:
-                    self.add_output(text[:last_newline + 1])
+                    self.add_output(carry(text[:last_newline + 1]))
                     self.partial_line = text[last_newline + 1:]
                 else:
                     self.partial_line = text
             else:
-                self.add_output(text)
+                self.add_output(carry(text))
 
     async def read_from_server(self):
         """Lue dataa palvelimelta"""
@@ -1174,6 +1257,7 @@ class BatClient:
                 self.add_output(f"*** Tuntematon komento: /{cmd_name} - kirjoita /help ***\n")
 
         self.refresh_output()
+        self.refresh_status()
         return True
 
     async def send_command(self, cmd, is_password=False):
@@ -1190,7 +1274,10 @@ class BatClient:
             return
 
         try:
-            self.writer.write((cmd + "\n").encode('iso-8859-1'))
+            # Merkki jota latin-1 ei tunne (esim. €) lähtee ?-merkkinä, ja
+            # tavu 255 (ÿ) on kahdennettava, ettei se ole telnet-komento
+            data = (cmd + "\n").encode('iso-8859-1', errors='replace')
+            self.writer.write(data.replace(b'\xff', b'\xff\xff'))
             await self.writer.drain()
 
             # Lisää komento historiaan (ei salasanoja)
@@ -1274,8 +1361,9 @@ class BatClient:
                         self.input_buffer = ""
                         self.cursor_pos = 0
                         self.scroll_offset = 0
-                        self.refresh_input()
                         self.refresh_output()
+                        self.refresh_status()
+                        self.refresh_input()  # Viimeisenä: piirtää myös muut
 
                     elif keycode in (curses.KEY_BACKSPACE, 127, 8):  # Backspace
                         if self.cursor_pos > 0:

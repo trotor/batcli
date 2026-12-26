@@ -24,6 +24,7 @@ Yksinkertainen terminaalipohjainen MUD-client [BatMUD](https://www.bat.org)-peli
 - **Sessioiden tallennus**: Tallenna sessiot tiedostoon `/log`-komennolla
 - **Automaattinen loggaus**: Aloita loggaus automaattisesti .env:stä
 - **Käyttäjäaliakset**: Luo pikakomentoja `/alias`-komennolla
+- **Valkoinen korostus**: Korostettu valkoinen teksti saa oman taustan, jotta se erottuu tavallisesta tekstistä. Tavan voi vaihtaa `/highlight`-komennolla
 - **Väriteemat**: Vaihda väripaletti `/theme`-komennolla (default, matrix, amber, solarized)
 - **Automaattinen uudelleenyhdistys**: Yhdistää itsestään takaisin (kasvavalla viiveellä) jos yhteys katkeaa yllättäen (poista käytöstä `AUTO_RECONNECT=false`)
 
@@ -35,7 +36,7 @@ Yksinkertainen terminaalipohjainen MUD-client [BatMUD](https://www.bat.org)-peli
 ## Asennus
 
 ```bash
-git clone https://github.com/yourusername/batcli.git
+git clone https://github.com/trotor/batcli.git
 cd batcli
 ```
 
@@ -67,6 +68,8 @@ cp .env_sample .env
 # Muokkaa .env-tiedostoon omat tunnuksesi
 ```
 
+Automaattinen kirjautuminen toimii vain `.env`:n palvelimella (oletus bat.org:23). `/connect` muulle palvelimelle ei lähetä tunnuksiasi.
+
 ### Valinnainen: Automaattinen loggaus
 
 Ota automaattinen sessioiden tallennus käyttöön lisäämällä `.env`-tiedostoon:
@@ -82,6 +85,14 @@ Käytä emojeja tekstin sijaan status-palkissa:
 
 ```bash
 STATUS_EMOJI=true  # Näyttää 📝 🐛 tekstien LOG DBG sijaan
+```
+
+### Valinnainen: Valkoinen korostus
+
+Monessa fontissa ei ole lihavaa leikkausta, joten korostettu valkoinen voi näyttää tavalliselta tekstiltä. BatCLI merkitsee sen oletuksena tummanharmaalla taustalla (vaatii 256 värin päätteen). Kokeile tapoja komennolla `/highlight <tapa>` ja tallenna valinta `.env`-tiedostoon:
+
+```bash
+HIGHLIGHT=background  # background, bright, yellow, underline tai off
 ```
 
 ## Käyttö
@@ -120,6 +131,8 @@ Kaikki `/`-alkuiset komennot käsitellään clientissa. Käytä `//` lähettää
 | `/help` | Näytä ohje |
 | `/clear` | Tyhjennä näyttö |
 | `/theme [nimi]` | Vaihda väriteema (default, matrix, amber, solarized) |
+| `/highlight [tapa]` | Valitse valkoisen korostuksen tapa (background, bright, yellow, underline, off) |
+| `/keychain [set\|remove]` | Näytä, tallenna tai poista salasana avainnipusta |
 | `/connect [host] [port]` | Yhdistä palvelimelle (käyttää .env:iä tai oletusta bat.org:23) |
 | `/disconnect` | Katkaise yhteys (jää konsoliin) |
 | `/log [on\|off]` | Aloita/lopeta sessioiden tallennus |
