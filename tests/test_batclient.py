@@ -329,7 +329,7 @@ class SendEncodingTest(unittest.IsolatedAsyncioTestCase):
 
 
 class AutoLoginTest(unittest.IsolatedAsyncioTestCase):
-    async def login(self, target):
+    async def login(self, target, switch_after=None):
         c = make_client()
         c.env = {}
         c.username, c.password = "Ambrosia", "hunter2"
@@ -340,8 +340,12 @@ class AutoLoginTest(unittest.IsolatedAsyncioTestCase):
         async def send(cmd, is_password=False):
             c.sent.append(cmd)
 
+        waits = []
+
         async def no_wait(_):
-            pass
+            waits.append(1)
+            if len(waits) == switch_after:
+                c.writer = object()  # Yhteys vaihtui odotuksen aikana
 
         c.send_command = send
         with unittest.mock.patch.object(batclient.asyncio, "sleep", no_wait):
@@ -351,6 +355,11 @@ class AutoLoginTest(unittest.IsolatedAsyncioTestCase):
     async def test_logs_in_to_own_server(self):
         c = await self.login(("BAT.org", 23))
         self.assertEqual(c.sent, ["Ambrosia", "hunter2"])
+
+    async def test_connection_change_stops_the_login(self):
+        own = ("bat.org", 23)
+        self.assertEqual((await self.login(own, switch_after=1)).sent, [])
+        self.assertEqual((await self.login(own, switch_after=2)).sent, ["Ambrosia"])
 
     async def test_other_server_gets_no_credentials(self):
         for target in (("example.org", 23), ("bat.org", 4000), None):
@@ -436,6 +445,16 @@ class StyleTest(unittest.TestCase):
     def test_truncated_palette_code_is_safe(self):
         self.assertEqual(self.style_of("38;5"), ansi.DEFAULT_STYLE)
 
+    def test_oversized_code_is_ignored(self):
+        self.assertEqual(self.style_of("9" * 5000), ansi.DEFAULT_STYLE)
+        self.assertEqual(self.style_of("38;5;" + "9" * 5000), ansi.DEFAULT_STYLE)
+
+    def test_cleaning_cannot_assemble_a_new_escape(self):
+        for text in ("\x1b\x1b[K[2JA", "\x1b\x1b\x1b[K[K[KA", "\x1b\x1b[K[1mA"):
+            cleaned = ansi.clean_escapes(text)
+            self.assertEqual(ansi.clean_escapes(cleaned), cleaned)
+            self.assertNotIn("\x1b", ansi.SGR_RE.sub("", cleaned))
+
     def test_style_roundtrip(self):
         style = ansi.Style(208, 4, True, True, True)
         self.assertEqual(ansi.parse_styles(ansi.style_to_sgr(style) + "x"),
@@ -511,11 +530,14 @@ class SessionStateTest(unittest.TestCase):
         c = make_client()
         c.refresh_input = lambda: None
         c.echo_off = True
+        c.input_capture = None
+        c.input_buffer, c.cursor_pos = "hunt", 4
         c.partial_line = "half"
         c.telnet_partial = b"\xff"
         c.server_style = ansi.Style(1, -1, True, False, False)
         c.begin_session("example.org", 4000)
         self.assertEqual(c.current_target, ("example.org", 4000))
+        self.assertEqual((c.input_buffer, c.cursor_pos), ("", 0))
         self.assertEqual((c.echo_off, c.partial_line, c.telnet_partial, c.server_style),
                          (False, "", b"", ansi.DEFAULT_STYLE))
 

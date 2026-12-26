@@ -20,7 +20,7 @@ from ansi import (
 # BatMUD palvelimen tiedot
 HOST = "bat.org"
 PORT = 23
-VERSION = "0.15.0"
+VERSION = "0.15.1"
 
 # Telnet protokolla konstantit
 IAC = 255   # Interpret As Command
@@ -799,6 +799,10 @@ class BatClient:
         self.partial_line = ""
         self.telnet_partial = b""
         self.mud_prompt = ""
+        if self.echo_off and not self.input_capture:
+            # Kesken jäänyt salasana ei saa tulla näkyviin
+            self.input_buffer = ""
+            self.cursor_pos = 0
         self.echo_off = False
         self.server_style = DEFAULT_STYLE
         self.refresh_input()
@@ -921,16 +925,24 @@ class BatClient:
                 "kirjautumista ei tehdä ***\n"
             )
             return
-        if self.username and self.password:
+        if not self.username:
+            return
+
+        # Kirjautuminen kuuluu tälle yhteydelle: jos yhteys vaihtuu odotuksen
+        # aikana, loppua ei saa lähettää uudelle palvelimelle
+        writer = self.writer
+        if self.password:
             self.add_output("*** Automaattinen kirjautuminen... ***\n")
-            # Odota hetki että palvelin on valmis
-            await asyncio.sleep(1.0)
-            await self.send_command(self.username)
+        # Odota hetki että palvelin on valmis
+        await asyncio.sleep(1.0)
+        if self.writer is not writer:
+            return
+        await self.send_command(self.username)
+        if self.password:
             await asyncio.sleep(0.5)
+            if self.writer is not writer:
+                return
             await self.send_command(self.password, is_password=True)
-        elif self.username:
-            await asyncio.sleep(1.0)
-            await self.send_command(self.username)
 
     def cancel_reconnect(self):
         """Peruuta käynnissä oleva uudelleenyhdistys."""

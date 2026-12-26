@@ -22,12 +22,21 @@ _STRAY_ESC_RE = re.compile(r'\x1b(?!\[[0-9;]*m)')
 
 def clean_escapes(text):
     """Poista kaikki muut ohjaussekvenssit paitsi värikoodit."""
-    return _STRAY_ESC_RE.sub('', _OTHER_CSI_RE.sub('', text))
+    # Poisto voi liittää palat uudeksi sekvenssiksi, joten toista kunnes
+    # mikään ei muutu
+    while True:
+        cleaned = _STRAY_ESC_RE.sub('', _OTHER_CSI_RE.sub('', text))
+        if cleaned == text:
+            return cleaned
+        text = cleaned
 
 
 def apply_sgr(style, params):
     """Palauta tyyli, joka on voimassa koodin ESC[<params>m jälkeen."""
-    codes = [int(p) if p else 0 for p in params.split(';')]
+    # Yli kolminumeroinen koodi ei ole kelvollinen: -1 ohitetaan. int() myös
+    # kaatuisi tuhansien numeroiden pituiseen arvoon.
+    codes = [(int(p) if len(p) <= 3 else -1) if p else 0
+             for p in params.split(';')]
     i = 0
     while i < len(codes):
         code = codes[i]
@@ -59,7 +68,7 @@ def apply_sgr(style, params):
             # ohitettava yhtenä pakettina, muuten 38;5;1 sytyttäisi lihavoinnin.
             mode = codes[i] if i < len(codes) else None
             if mode == 5:
-                if i + 1 < len(codes) and codes[i + 1] <= 255:
+                if i + 1 < len(codes) and 0 <= codes[i + 1] <= 255:
                     field = 'fg' if code == 38 else 'bg'
                     style = style._replace(**{field: codes[i + 1]})
                 i += 2
